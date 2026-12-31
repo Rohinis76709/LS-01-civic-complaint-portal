@@ -1,7 +1,7 @@
 const Complaint = require("./complaint.model");
 const ComplaintHistory = require("./complaintHistory.model");
 const Notification = require("../notification/notification.model");
-const { generateComplaintNumber, distanceInMeters } = require("./complaint.utils");
+const { generateComplaintNumber, distanceInMeters, parseCoordinates } = require("./complaint.utils");
 const { analyzeComplaintPriority } = require("../../shared/services/ai.service");
 
 // How close two complaints need to be (in meters) to be considered the same real-world issue
@@ -16,6 +16,14 @@ const createComplaint = async (req, res) => {
       return res.status(400).json({
         success: false,
         message: "Category, title, description, and location address are required",
+      });
+    }
+
+    const coordinates = parseCoordinates(latitude, longitude);
+    if (!coordinates) {
+      return res.status(400).json({
+        success: false,
+        message: "Invalid location: latitude must be between -90 and 90, and longitude between -180 and 180",
       });
     }
 
@@ -39,7 +47,7 @@ const createComplaint = async (req, res) => {
       category,
       title,
       description,
-      location: { address, latitude, longitude },
+      location: { address, ...coordinates },
       photoUrl,
       priority: detectedPriority,
     });
@@ -83,11 +91,11 @@ const checkDuplicate = async (req, res) => {
       return res.status(200).json({ success: true, duplicate: null });
     }
 
-    const lat = parseFloat(latitude);
-    const lng = parseFloat(longitude);
-    if (Number.isNaN(lat) || Number.isNaN(lng)) {
+    const coordinates = parseCoordinates(latitude, longitude);
+    if (!coordinates) {
       return res.status(200).json({ success: true, duplicate: null });
     }
+    const { latitude: lat, longitude: lng } = coordinates;
 
     const candidates = await Complaint.find({
       category,

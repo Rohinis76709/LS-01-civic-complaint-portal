@@ -1,6 +1,8 @@
+// Load .env before anything else: some modules read process.env when required
+require("dotenv").config();
+
 const express = require("express");
 const http = require("http");
-const dotenv = require("dotenv");
 const cors = require("cors");
 const connectDB = require("./config/db");
 const socket = require("./socket");
@@ -19,8 +21,6 @@ const adminAnnouncementRoutes = require("./modules/announcement/adminAnnouncemen
 const employeeSelfRoutes = require("./modules/employee/employeeSelf.routes");
 const publicRoutes = require("./modules/public/public.routes");
 const path = require("path");
-
-dotenv.config();
 
 connectDB();
 

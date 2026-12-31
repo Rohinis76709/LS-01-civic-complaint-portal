@@ -20,4 +20,21 @@ const distanceInMeters = (lat1, lon1, lat2, lon2) => {
   return R * c;
 };
 
-module.exports = { generateComplaintNumber, distanceInMeters };
+const isMissing = (value) => value === undefined || value === null || value === "";
+
+// Reads optional lat/lng input (strings from forms, numbers from JSON).
+// Returns {} when neither is given, and null when the pair is invalid:
+// only one given, not a number, or outside ±90 / ±180.
+const parseCoordinates = (latitude, longitude) => {
+  if (isMissing(latitude) && isMissing(longitude)) return {};
+  if (isMissing(latitude) || isMissing(longitude)) return null;
+
+  const lat = Number(latitude);
+  const lng = Number(longitude);
+  if (!Number.isFinite(lat) || !Number.isFinite(lng)) return null;
+  if (Math.abs(lat) > 90 || Math.abs(lng) > 180) return null;
+
+  return { latitude: lat, longitude: lng };
+};
+
+module.exports = { generateComplaintNumber, distanceInMeters, parseCoordinates };

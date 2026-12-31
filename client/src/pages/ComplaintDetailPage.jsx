@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { useParams, Link } from "react-router-dom";
 import { ArrowLeft, MapPin, Calendar, Tag, AlertCircle, Clock, Radio, Users, Star } from "lucide-react";
 import DashboardLayout from "../components/layout/DashboardLayout";
+import ComplaintLocation from "../components/common/ComplaintLocation";
 import api, { API_BASE_URL } from "../services/api";
 import { connectSocket } from "../services/socket";
 import { STATUS_COLORS } from "../constants/complaint.constants";
@@ -140,10 +141,7 @@ function ComplaintDetailPage() {
 
               <div className="flex items-start gap-3 sm:col-span-2">
                 <MapPin size={16} className="text-slate mt-0.5" />
-                <div>
-                  <p className="text-xs text-slate">Location</p>
-                  <p className="text-sm text-ink">{complaint.location?.address}</p>
-                </div>
+                <ComplaintLocation location={complaint.location} />
               </div>
 
               <div className="flex items-start gap-3">

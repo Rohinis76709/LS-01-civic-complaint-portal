@@ -1,10 +1,12 @@
-import { useState, useMemo, useEffect } from "react";
+import { useState, useMemo, useEffect, useRef } from "react";
 import { useNavigate } from "react-router-dom";
-import { MapPin, Upload, CheckCircle2, Sparkles, X, Users } from "lucide-react";
+import { MapPin, Search, Upload, CheckCircle2, Sparkles, X, Users } from "lucide-react";
 import DashboardLayout from "../components/layout/DashboardLayout";
+import LocationPicker from "../components/common/LocationPicker";
 import api from "../services/api";
 import { COMPLAINT_CATEGORIES, PRIORITY_LEVELS } from "../constants/complaint.constants";
 import { suggestCategory } from "../utils/categorySuggestion";
+import { geocodeAddress, reverseGeocode } from "../utils/geocoding";
 
 function NewComplaintPage() {
   const navigate = useNavigate();
@@ -16,6 +18,11 @@ function NewComplaintPage() {
     address: "",
   });
   const [coords, setCoords] = useState({ latitude: null, longitude: null });
+  const [locationNote, setLocationNote] = useState("");
+  const locationRequest = useRef(0); // id of the latest location action; older results are ignored
+  const pendingLookup = useRef(null); // { address, promise } while a typed address is looked up
+  const addressNotFound = useRef(null); // last address that couldn't be pinned; only "Find on map" retries it
+  const pinFromAddress = useRef(false); // whether the pin came from the typed address
   const [photo, setPhoto] = useState(null);
   const [photoPreview, setPhotoPreview] = useState(null);
   const [locating, setLocating] = useState(false);
@@ -66,7 +73,7 @@ function NewComplaintPage() {
   // similar open complaint already exists nearby — so the citizen can add
   // their voice to it instead of filing a separate one.
   useEffect(() => {
-    if (!formData.category || !coords.latitude || !coords.longitude) {
+    if (!formData.category || coords.latitude === null || coords.longitude === null) {
       setDuplicateMatch(null);
       return;
     }
@@ -119,55 +126,120 @@ function NewComplaintPage() {
     }
   };
 
-  // Convert GPS coordinates into a readable area/city/pincode address
+  // Put the pin at these coordinates and fill in the matching address
+  const placePin = async (latitude, longitude, requestId) => {
+    pinFromAddress.current = false;
+    setCoords({ latitude, longitude });
+    setLocationNote("Finding the address for this pin…");
+
+    let address = "";
+    try {
+      address = await reverseGeocode(latitude, longitude);
+    } catch (err) {
+      console.error("Reverse geocoding failed", err);
+    }
+    if (requestId !== locationRequest.current) return;
+
+    if (address) {
+      setFormData((prev) => ({ ...prev, address }));
+      setLocationNote("Address filled in from the pin — edit it if needed, or drag the pin to adjust.");
+    } else {
+      setLocationNote("Pin placed, but we couldn't find its address. Please check the address above.");
+    }
+  };
+
+  const handlePinMove = (latitude, longitude) => {
+    placePin(latitude, longitude, ++locationRequest.current);
+  };
+
   const handleUseCurrentLocation = () => {
     if (!navigator.geolocation) {
       setMessage("Geolocation is not supported by your browser");
       return;
     }
+    const requestId = ++locationRequest.current;
     setLocating(true);
     setMessage("");
 
     navigator.geolocation.getCurrentPosition(
       async (position) => {
-        const { latitude, longitude } = position.coords;
-        setCoords({ latitude, longitude });
-
-        try {
-          const response = await fetch(
-            `https://nominatim.openstreetmap.org/reverse?format=json&lat=${latitude}&lon=${longitude}&zoom=18&addressdetails=1`
-          );
-          const data = await response.json();
-
-          if (data && data.address) {
-            const a = data.address;
-
-            const areaPart = a.suburb || a.neighbourhood || a.city_district || a.road;
-            const cityPart = a.city || a.town || a.village || a.county;
-            const statePart = a.state;
-            const pincode = a.postcode;
-
-            let readableAddress = [areaPart, cityPart, statePart].filter(Boolean).join(", ");
-            if (pincode) {
-              readableAddress += ` - ${pincode}`;
-            }
-
-            setFormData((prev) => ({
-              ...prev,
-              address: readableAddress || data.display_name || "",
-            }));
-          }
-        } catch (err) {
-          setMessage("Location detected, but couldn't fetch address name. Please type it manually.");
-        } finally {
-          setLocating(false);
+        if (requestId === locationRequest.current) {
+          await placePin(position.coords.latitude, position.coords.longitude, requestId);
         }
+        setLocating(false);
       },
       () => {
-        setMessage("Unable to fetch your location. Please enter the address manually.");
+        setMessage("Unable to fetch your location. Please enter the address or place the pin on the map.");
         setLocating(false);
       }
     );
+  };
+
+  // Look up the typed address and pin it on the map. Resolves to "found",
+  // "none", or "superseded" if the citizen changed the location meanwhile.
+  const findTypedAddress = () => {
+    const address = formData.address.trim();
+    if (pendingLookup.current?.address === address) return pendingLookup.current.promise;
+
+    const requestId = ++locationRequest.current;
+    const lookup = async () => {
+      setLocationNote("Finding this address on the map…");
+      let match = null;
+      let failed = false;
+      try {
+        match = await geocodeAddress(address);
+      } catch (err) {
+        console.error("Address lookup failed", err);
+        failed = true;
+      }
+      if (requestId !== locationRequest.current) return "superseded";
+      pendingLookup.current = null;
+
+      if (match) {
+        pinFromAddress.current = true;
+        setCoords({ latitude: match.latitude, longitude: match.longitude });
+        setLocationNote(
+          match.approximate
+            ? "Showing the approximate area — drag the pin to the exact spot."
+            : "Address found — drag the pin if it isn't in the exact spot."
+        );
+        return "found";
+      }
+
+      addressNotFound.current = address;
+      setLocationNote(
+        failed
+          ? "Couldn't look up this address right now. You can click the map to place the pin."
+          : "Couldn't find this address. Click the map to place the pin."
+      );
+      return "none";
+    };
+
+    const promise = lookup();
+    pendingLookup.current = { address, promise };
+    return promise;
+  };
+
+  const needsAddressLookup = () =>
+    coords.latitude === null &&
+    formData.address.trim().length >= 3 &&
+    formData.address.trim() !== addressNotFound.current;
+
+  const handleAddressChange = (e) => {
+    // Typing overrides any lookup still in progress, and a pin that came from
+    // the previous text no longer applies. GPS and hand-placed pins stay put.
+    locationRequest.current += 1;
+    pendingLookup.current = null;
+    if (pinFromAddress.current) {
+      pinFromAddress.current = false;
+      setCoords({ latitude: null, longitude: null });
+    }
+    setLocationNote("");
+    handleChange(e);
+  };
+
+  const handleAddressBlur = () => {
+    if (!locating && needsAddressLookup()) findTypedAddress();
   };
 
   const isFormValid = useMemo(() => {
@@ -197,14 +269,30 @@ function NewComplaintPage() {
     }
 
     setLoading(true);
+
+    // If the address hasn't been looked up yet, do it now and pause once, so the
+    // citizen sees where the pin landed (or that there is none) before sending.
+    if (needsAddressLookup()) {
+      const result = await findTypedAddress();
+      setMessage(
+        result === "none"
+          ? "We couldn't place this address on the map. Click the map to add a pin, or submit again without one."
+          : "Please check the pin on the map, then submit again."
+      );
+      setLoading(false);
+      return;
+    }
+
     try {
       const payload = new FormData();
       payload.append("category", formData.category);
       payload.append("title", formData.title);
       payload.append("description", formData.description);
       payload.append("address", formData.address);
-      if (coords.latitude) payload.append("latitude", coords.latitude);
-      if (coords.longitude) payload.append("longitude", coords.longitude);
+      if (coords.latitude !== null && coords.longitude !== null) {
+        payload.append("latitude", coords.latitude);
+        payload.append("longitude", coords.longitude);
+      }
       if (photo) payload.append("photo", photo);
 
       const res = await api.post("/api/complaints", payload, {
@@ -382,7 +470,7 @@ function NewComplaintPage() {
               Location Address <span className="text-error">*</span>
             </label>
             <p className="text-xs text-slate mb-2">
-              You can type your address directly, or use GPS as a starting point and edit it for accuracy.
+              Type the address, use GPS, or click the map. Drag the pin to mark the exact spot.
             </p>
             <div className="flex flex-col sm:flex-row gap-2">
               <input
@@ -390,9 +478,19 @@ function NewComplaintPage() {
                 name="address"
                 placeholder="Street, landmark, area — or use GPS"
                 value={formData.address}
-                onChange={handleChange}
+                onChange={handleAddressChange}
+                onBlur={handleAddressBlur}
                 required
               />
+              <button
+                type="button"
+                onClick={findTypedAddress}
+                disabled={formData.address.trim().length < 3}
+                className="shrink-0 w-full sm:w-auto px-4 py-3 border border-line rounded-lg text-sm text-ink hover:border-ink transition-colors flex items-center justify-center gap-1.5 disabled:opacity-50"
+              >
+                <Search size={15} />
+                Find on map
+              </button>
               <button
                 type="button"
                 onClick={handleUseCurrentLocation}
@@ -403,11 +501,10 @@ function NewComplaintPage() {
                 {locating ? "Detecting…" : "Use GPS"}
               </button>
             </div>
-            {coords.latitude && (
-              <p className="text-xs text-slate mt-1">
-                GPS suggested this address — please verify and edit it if it doesn't match your exact location.
-              </p>
-            )}
+            <p className="text-xs text-slate mt-2 mb-2" role="status">
+              {locationNote || (coords.latitude === null ? "No pin placed yet." : "Drag the pin to adjust the location.")}
+            </p>
+            <LocationPicker latitude={coords.latitude} longitude={coords.longitude} onChange={handlePinMove} />
             {errors.address && <p className="text-error text-xs mt-1">{errors.address}</p>}
 
             {checkingDuplicate && (
